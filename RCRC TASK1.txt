@@ -1,0 +1,109 @@
+import numpy as np
+import cv2
+from gpiozero import Motor
+import time
+
+# Motor Initialization
+RightMotor = Motor(4, 24, 19)
+LeftMotor = Motor(17, 22, 18)
+
+# Video Capture Initialization
+video_capture = cv2.VideoCapture(-1)
+video_capture.set(3, 320)  # Frame width
+video_capture.set(4, 240)  # Frame height
+
+# Function to stop the robot
+def stop_robot():
+    LeftMotor.stop()
+    RightMotor.stop()
+
+# Function to move the robot
+def move_robot(left_speed, right_speed):
+    LeftMotor.forward(left_speed)
+    RightMotor.forward(right_speed)
+
+while True:
+    # Capture the frame
+    ret, frame = video_capture.read()
+    if not ret:
+        print("Failed to capture frame")
+        continue
+
+    # Focus on the lower half of the frame for line detection
+    crop_img = frame[120:240, :]  # Region of interest: Bottom half of the frame
+
+    # Convert to grayscale
+    gray = cv2.cvtColor(crop_img, cv2.COLOR_BGR2GRAY)
+
+    # Threshold to strictly detect the black line
+    _, thresh = cv2.threshold(gray, 50, 255, cv2.THRESH_BINARY_INV)
+
+    # Find contours of the thresholded image
+    contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+    if contours:
+        # Find the largest contour (assumed to be the black line)
+        c = max(contours, key=cv2.contourArea)
+        M = cv2.moments(c)
+
+        if M['m00'] == 0:  # Avoid division by zero
+            stop_robot()
+            continue
+
+        # Calculate centroid of the largest contour
+        cx = int(M['m10'] / M['m00'])
+        cy = int(M['m01'] / M['m00'])
+
+        # Visual Debugging: Draw centroid and line
+        cv2.circle(crop_img, (cx, cy), 5, (0, 255, 0), -1)
+        cv2.line(crop_img, (cx, 0), (cx, crop_img.shape[0]), (255, 0, 0), 2)
+
+        # Line orientation using minimum area rectangle
+        rect = cv2.minAreaRect(c)
+        angle = rect[2]
+
+        # Adjust angle range for interpretation
+        if angle < -45:
+            angle = 90 + angle
+
+        # Define center of the frame and tolerance for centering
+        frame_center = crop_img.shape[1] // 2
+        dead_zone = 15  # Dead zone to avoid unnecessary minor adjustments
+
+        # Motor control logic based on line position and angle
+        if frame_center - dead_zone < cx < frame_center + dead_zone:
+            if -10 < angle < 10:  # Line is straight
+                print("Move Forward")
+                move_robot(0.3, 0.3)
+            elif angle <= -10:  # Line is turning left sharply
+                print("Sharp Left Turn")
+                move_robot(0.1, 0.4)
+            elif angle >= 10:  # Line is turning right sharply
+                print("Sharp Right Turn")
+                move_robot(0.4, 0.1)
+
+        elif cx < frame_center - dead_zone:  # Line is to the left
+            print("Turn Left")
+            move_robot(0.1, 0.3)
+
+        elif cx > frame_center + dead_zone:  # Line is to the right
+            print("Turn Right")
+            move_robot(0.3, 0.1)
+
+    else:
+        # No line detected: Stop the robot
+        print("Line lost - Stopping")
+        stop_robot()
+
+    # Display frames for debugging
+    cv2.imshow('Thresholded Frame', thresh)
+    cv2.imshow('Cropped Frame', crop_img)
+
+    # Break the loop on 'q' key
+    if cv2.waitKey(1) & 0xFF == ord('q'):
+        break
+
+# Cleanup
+stop_robot()
+video_capture.release()
+cv2.destroyAllWindows()
